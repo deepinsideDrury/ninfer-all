@@ -88,6 +88,11 @@ public:
     // is not cached. Slots are zeroed when allocated and 256 zero bytes follow the last, as the
     // expert matrix kernel needs (see moe_experts_gguf).
     [[nodiscard]] const void* cached(std::size_t layer, int k, std::int32_t expert) const;
+    // All three projections of `expert` read under one lock, so a concurrent adapt()/admit()
+    // cannot evict it between the gate check and the up/down reads (which would leave a null
+    // entry for a wanted expert and fault the expert kernel). All null when not cached.
+    [[nodiscard]] std::array<const void*, 3> cached_triple(std::size_t layer,
+                                                         std::int32_t expert) const;
     [[nodiscard]] ExpertCacheStats stats() const noexcept;
     // Fills every layer's slots with its most routed experts of `counts` (a recorded profile of
     // the same layers), before the first pass.

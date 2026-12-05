@@ -3648,9 +3648,6 @@ struct Executor::Impl {
             bytes[k] = std::uint64_t(tables[k]->rows) * tables[k]->row_bytes;
         }
         auto* storage     = static_cast<std::byte*>(buffer.storage.p);
-        const auto cached = [&](std::size_t e) {
-            return cache && cache->cached(layer, 0, std::int32_t(e)) != nullptr;
-        };
         const std::array<void*, 3> cache_tables =
             cache ? cache->tables(layer) : std::array<void*, 3>{};
         const auto admitted = [&](std::size_t e) {
@@ -3692,12 +3689,20 @@ struct Executor::Impl {
             run = experts;
         };
         for (std::size_t e = 0; e < experts; ++e) {
-            if (!wanted(e) || cached(e)) {
+            if (!wanted(e)) {
                 flush(e);
-                for (int k = 0; k < 3; ++k) {
-                    entries[k * experts + e] =
-                        wanted(e) ? cache->cached(layer, k, std::int32_t(e)) : nullptr;
-                }
+                for (int k = 0; k < 3; ++k) { entries[k * experts + e] = nullptr; }
+                continue;
+            }
+            // One lock for all three projections: a concurrent adapt()/admit() eviction
+            // can no longer land between the gate check and the up/down reads and leave a
+            // null entry for a wanted expert, which the matrix kernel would dereference.
+            const std::array<const void*, 3> tri =
+                cache ? cache->cached_triple(layer, std::int32_t(e))
+                      : std::array<const void*, 3>{};
+            if (tri[0] != nullptr) {
+                flush(e);
+                for (int k = 0; k < 3; ++k) { entries[k * experts + e] = tri[k]; }
                 continue;
             }
             if (admitted(e)) {
@@ -6328,9 +6333,10 @@ struct Executor::Impl {
                 throw std::invalid_argument("qwen4_exp forward: the sequence exceeds max_context");
             }
         }
-        settle_routes();
-        // A copy queued for an earlier pass may predate the cache's last swaps.
+        // Drain copies queued for an earlier pass before the cache swaps, so the copier
+        // never reads cache entries while adapt() evicts them.
         forget_prefetches();
+        settle_routes();
         place_pools(t > kVectorTokens && !served_by_misses(t));
         if (hybrid) { hybrid->begin(cancelled, !warming); }
         stage_inputs(parts, tokens);
@@ -6846,8 +6852,8 @@ struct Executor::Impl {
         const auto chunk_stack  = [&](std::size_t k) {
             return static_cast<float*>(span_stack.p) + chunks[k].at * width;
         };
-        settle_routes();
         forget_prefetches();
+        settle_routes();
         place_pools(true);
         float* const own_stack = rank.stack;
         // The chunks' inputs, staged one after another as forward() stages them, kept in the

@@ -18,6 +18,7 @@
 
 #include "core/device_launch.h"
 #include "core/layout.h"
+#include <cstdio>
 #include "core/paged_kv_storage.h"
 #include "ops/common/device_tier.h"
 #include "ops/common/math.h"
@@ -85,10 +86,18 @@ struct KvPlanes {
 // Element offset of `leading` in the row of position `p` and KV head `head`, for a plane whose
 // rows are `Leading` elements wide and whose pages hold 2^Shift positions: 64 for a paged layer,
 // 4 for a streamed layer's pool (kv_stream.h).
+__device__ int g_kv_neg_once = 0;
+
 template <int Leading, int Shift>
 __device__ __forceinline__ std::int64_t plane_offset(const std::int32_t* table, int heads,
                                                      int head, int p, int leading) {
-    const std::int64_t page = table[p >> Shift];
+    std::int64_t page = table[p >> Shift];
+    if (page < 0) {
+        if (atomicCAS(&g_kv_neg_once, 0, 1) == 0)
+            printf("[ninfer-kv] NEGATIVE page=%lld block=%d pos=%d head=%d shift=%d\n",
+                   (long long)page, p >> Shift, p, head, Shift);
+        page = 0;
+    }
     return static_cast<std::int64_t>(Leading) * ((page * heads + head) << Shift) +
            static_cast<std::int64_t>(Leading) * (p & ((1 << Shift) - 1)) + leading;
 }

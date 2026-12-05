@@ -503,6 +503,17 @@ const void* ExpertCache::cached(std::size_t index, int k, std::int32_t expert) c
     return layer.slot_of.at(e) >= 0 && !layer.pending[e] ? layer.current[k][e] : nullptr;
 }
 
+std::array<const void*, 3> ExpertCache::cached_triple(std::size_t index,
+                                                      std::int32_t expert) const {
+    std::lock_guard lock(mutex_);
+    const Layer& layer = layers_.at(index);
+    const auto e       = static_cast<std::size_t>(expert);
+    if (layer.slot_of.at(e) >= 0 && !layer.pending[e]) {
+        return {layer.current[0][e], layer.current[1][e], layer.current[2][e]};
+    }
+    return {nullptr, nullptr, nullptr};
+}
+
 ExpertCacheStats ExpertCache::stats() const noexcept {
     std::lock_guard lock(mutex_);
     return stats_;
